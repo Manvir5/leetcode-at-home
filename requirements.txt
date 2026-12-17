@@ -1,0 +1,6 @@
+# Needed to run the tutor (stages 1 to 3).
+requests          # sends the LLM request
+pyarrow           # reads the slim Parquet file during setup
+huggingface_hub   # downloads the slim file when it is not on this machine
+numpy             # vector math for search and for related past hints
+pytest            # runs the tests in tests/

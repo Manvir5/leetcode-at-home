@@ -1,0 +1,2 @@
+# Only needed to run build_slim.py (stage 0). Users of the tutor do not need it.
+datasets

@@ -1,0 +1,4 @@
+# Extra package for stage 4 (search by meaning). It is large because it
+# brings in torch. For a CPU-only torch, install that first:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+sentence-transformers

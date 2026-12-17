@@ -1,0 +1,156 @@
+{
+  "name": "codeforces-tutor",
+  "displayName": "Codeforces Tutor",
+  "description": "Local-first Codeforces practice tutor with offline problem browsing, KaTeX math rendering, LLM hints, semantic search, and Leitner spaced repetition.",
+  "version": "0.1.2",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Education",
+    "Other"
+  ],
+  "activationEvents": [
+    "onView:codeforcesTutor.problems",
+    "onView:codeforcesTutor.reviews",
+    "onCommand:codeforcesTutor.openById",
+    "onCommand:codeforcesTutor.semanticSearch"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "codeforcesTutor",
+          "title": "Codeforces Tutor",
+          "icon": "media/tutor-icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "codeforcesTutor": [
+        {
+          "id": "codeforcesTutor.problems",
+          "name": "Problems"
+        },
+        {
+          "id": "codeforcesTutor.reviews",
+          "name": "Due Reviews"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "codeforcesTutor.filter",
+        "title": "Codeforces Tutor: Filter Problems",
+        "icon": "$(filter)"
+      },
+      {
+        "command": "codeforcesTutor.semanticSearch",
+        "title": "Codeforces Tutor: Search by Meaning",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "codeforcesTutor.openById",
+        "title": "Codeforces Tutor: Open Problem by ID",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "codeforcesTutor.randomProblem",
+        "title": "Codeforces Tutor: Random Problem",
+        "icon": "$(wand)"
+      },
+      {
+        "command": "codeforcesTutor.clearFilter",
+        "title": "Codeforces Tutor: Clear Filter / Search",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "codeforcesTutor.editProfile",
+        "title": "Codeforces Tutor: Edit Profile",
+        "icon": "$(account)"
+      },
+      {
+        "command": "codeforcesTutor.refresh",
+        "title": "Codeforces Tutor: Refresh",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "codeforcesTutor.openProblem",
+        "title": "Codeforces Tutor: Open Problem"
+      },
+      {
+        "command": "codeforcesTutor.loadMoreProblems",
+        "title": "Codeforces Tutor: Load More Problems"
+      },
+      {
+        "command": "codeforcesTutor.openReview",
+        "title": "Codeforces Tutor: Start Review"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "codeforcesTutor.filter",
+          "when": "view == codeforcesTutor.problems",
+          "group": "navigation@1"
+        },
+        {
+          "command": "codeforcesTutor.semanticSearch",
+          "when": "view == codeforcesTutor.problems",
+          "group": "navigation@2"
+        },
+        {
+          "command": "codeforcesTutor.openById",
+          "when": "view == codeforcesTutor.problems",
+          "group": "navigation@3"
+        },
+        {
+          "command": "codeforcesTutor.randomProblem",
+          "when": "view == codeforcesTutor.problems",
+          "group": "navigation@4"
+        },
+        {
+          "command": "codeforcesTutor.clearFilter",
+          "when": "view == codeforcesTutor.problems",
+          "group": "navigation@5"
+        },
+        {
+          "command": "codeforcesTutor.editProfile",
+          "when": "view == codeforcesTutor.problems",
+          "group": "navigation@6"
+        },
+        {
+          "command": "codeforcesTutor.refresh",
+          "when": "view == codeforcesTutor.problems || view == codeforcesTutor.reviews",
+          "group": "navigation@7"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Codeforces Tutor",
+      "properties": {
+        "codeforcesTutor.apiUrl": {
+          "type": "string",
+          "default": "http://127.0.0.1:8765",
+          "description": "Base URL of the local Codeforces Tutor Python HTTP API (`python -m tutor.api`)."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "copy-katex": "node scripts/copy-katex.mjs",
+    "compile": "npm run copy-katex && tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "package": "npm run compile && vsce package --allow-missing-repository"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.85.0",
+    "@vscode/vsce": "^3.2.0",
+    "katex": "^0.16.11",
+    "typescript": "^5.6.0"
+  }
+}
