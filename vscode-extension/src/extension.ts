@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { ProblemFilter, ReviewRecord, TutorApiClient } from "./apiClient";
 import { ProblemPanel } from "./problemPanel";
@@ -8,6 +9,38 @@ export function activate(context: vscode.ExtensionContext): void {
   const api = new TutorApiClient();
   const problemsProvider = new ProblemsProvider(api);
   const reviewsProvider = new ReviewsProvider(api);
+
+  const isRunnableDoc = (doc: vscode.TextDocument | undefined): doc is vscode.TextDocument =>
+    Boolean(doc && (doc.uri.scheme === "file" || doc.uri.scheme === "untitled"));
+
+  let lastCodeDoc: vscode.TextDocument | undefined = isRunnableDoc(
+    vscode.window.activeTextEditor?.document
+  )
+    ? vscode.window.activeTextEditor?.document
+    : undefined;
+
+  const getTargetDocument = (): vscode.TextDocument | undefined => {
+    const active = vscode.window.activeTextEditor?.document;
+    if (isRunnableDoc(active)) {
+      lastCodeDoc = active;
+      return active;
+    }
+    if (lastCodeDoc && !lastCodeDoc.isClosed) {
+      return lastCodeDoc;
+    }
+    const visibleDocs = vscode.window.visibleTextEditors
+      .map((editor) => editor.document)
+      .filter(isRunnableDoc);
+    const pythonDoc = visibleDocs.find(
+      (doc) => doc.languageId === "python" || doc.fileName.toLowerCase().endsWith(".py")
+    );
+    return pythonDoc ?? visibleDocs[0];
+  };
+
+  const notifyTargetFile = () => {
+    const doc = getTargetDocument();
+    ProblemPanel.notifyTargetFileChanged(doc ? path.basename(doc.fileName) : null);
+  };
 
   const problemsView = vscode.window.createTreeView("codeforcesTutor.problems", {
     treeDataProvider: problemsProvider,
@@ -124,7 +157,8 @@ export function activate(context: vscode.ExtensionContext): void {
           void reviewsProvider.reload();
           void updateHealthAndBadges();
         },
-        editProfileFlow
+        editProfileFlow,
+        getTargetDocument
       );
     } catch (err) {
       vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
@@ -257,6 +291,24 @@ export function activate(context: vscode.ExtensionContext): void {
         },
         (problemId) => void openProblemById(problemId)
       );
+    }),
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      if (isRunnableDoc(editor?.document)) {
+        lastCodeDoc = editor.document;
+        notifyTargetFile();
+      }
+    }),
+    vscode.workspace.onDidCloseTextDocument((closed) => {
+      if (lastCodeDoc === closed) {
+        lastCodeDoc = undefined;
+      }
+      notifyTargetFile();
+    }),
+    vscode.workspace.onDidSaveTextDocument((saved) => {
+      if (isRunnableDoc(saved)) {
+        lastCodeDoc = saved;
+        notifyTargetFile();
+      }
     }),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration("codeforcesTutor.apiUrl")) {

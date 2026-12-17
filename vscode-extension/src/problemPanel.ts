@@ -1,9 +1,11 @@
+import * as path from "node:path";
 import * as vscode from "vscode";
 import { ProblemDetail, Profile, TutorApiClient } from "./apiClient";
+import { computeTimeoutMs, runPythonSample, SampleRunResult } from "./sampleRunner";
 import { baseWebviewCss, clientRenderHelpersJs, katexUris, makeNonce } from "./webviewUtils";
 
 type WebviewMessage =
-  | { type: "copyInput"; text: string; index: number }
+  | { type: "runExample"; index: number }
   | { type: "requestHint"; attempt: string; level: "nudge" | "approach" | "walkthrough" }
   | { type: "loadSimilar" }
   | { type: "openProblem"; problemId: string }
@@ -22,7 +24,8 @@ export class ProblemPanel {
     api: TutorApiClient,
     problemId: string,
     onHintLogged: () => void,
-    onEditProfile: () => Promise<void>
+    onEditProfile: () => Promise<void>,
+    getTargetDocument: () => vscode.TextDocument | undefined
   ): Promise<void> {
     const [problem, profile] = await Promise.all([
       api.getProblem(problemId),
@@ -56,8 +59,17 @@ export class ProblemPanel {
       problem,
       profile,
       onHintLogged,
-      onEditProfile
+      onEditProfile,
+      getTargetDocument
     );
+  }
+
+  static notifyTargetFileChanged(fileName: string | null): void {
+    if (!ProblemPanel.current) return;
+    void ProblemPanel.current.panel.webview.postMessage({
+      type: "targetFileChanged",
+      fileName,
+    });
   }
 
   private constructor(
@@ -67,7 +79,8 @@ export class ProblemPanel {
     problem: ProblemDetail,
     profile: Profile | null,
     private readonly onHintLogged: () => void,
-    private readonly onEditProfile: () => Promise<void>
+    private readonly onEditProfile: () => Promise<void>,
+    private readonly getTargetDocument: () => vscode.TextDocument | undefined
   ) {
     this.panel = panel;
     this.problem = problem;
@@ -83,10 +96,94 @@ export class ProblemPanel {
     this.render();
   }
 
+  private async handleRunExample(index: number): Promise<void> {
+    const postResult = (result: SampleRunResult, fileName?: string) => {
+      void this.panel.webview.postMessage({
+        type: "runResult",
+        index,
+        fileName: fileName ?? null,
+        result,
+      });
+    };
+
+    const failSetup = (errorMessage: string, fileName?: string) => {
+      postResult(
+        {
+          verdict: "error",
+          durationMs: 0,
+          actualOutput: "",
+          stderr: "",
+          exitCode: null,
+          errorMessage,
+        },
+        fileName
+      );
+    };
+
+    const example = this.problem.examples[index];
+    if (!example) {
+      failSetup("Example not found.");
+      return;
+    }
+
+    let doc = this.getTargetDocument();
+    if (!doc) {
+      failSetup("No open editor file found. Open a .py solution file next to this panel.");
+      return;
+    }
+
+    if (doc.isUntitled) {
+      const saved = await doc.save();
+      if (!saved) {
+        failSetup("Save your file as a .py file before running.");
+        return;
+      }
+      doc = vscode.window.activeTextEditor?.document ?? this.getTargetDocument();
+      if (!doc || doc.isUntitled) {
+        failSetup("Save your file as a .py file before running.");
+        return;
+      }
+    }
+
+    const fileName = path.basename(doc.fileName);
+    const isPython =
+      doc.languageId === "python" || doc.fileName.toLowerCase().endsWith(".py");
+    if (!isPython) {
+      failSetup(
+        `Python (.py) files are supported right now. Open a .py file next to this panel (current file: ${fileName}).`,
+        fileName
+      );
+      return;
+    }
+
+    if (doc.isDirty) {
+      const saved = await doc.save();
+      if (!saved) {
+        failSetup(`Could not autosave ${fileName}. Save it manually and try again.`, fileName);
+        return;
+      }
+    }
+
+    const pythonPath =
+      vscode.workspace
+        .getConfiguration("codeforcesTutor")
+        .get<string>("pythonPath", "python3")
+        .trim() || "python3";
+
+    const result = await runPythonSample({
+      pythonPath,
+      filePath: doc.fileName,
+      input: example.input || "",
+      expectedOutput: example.output || "",
+      timeoutMs: computeTimeoutMs(this.problem.time_limit),
+    });
+
+    postResult(result, fileName);
+  }
+
   private async handleMessage(msg: WebviewMessage): Promise<void> {
-    if (msg.type === "copyInput") {
-      await vscode.env.clipboard.writeText(msg.text);
-      void this.panel.webview.postMessage({ type: "copiedInput", index: msg.index });
+    if (msg.type === "runExample") {
+      await this.handleRunExample(msg.index);
       return;
     }
 
@@ -97,7 +194,8 @@ export class ProblemPanel {
           this.api,
           msg.problemId,
           this.onHintLogged,
-          this.onEditProfile
+          this.onEditProfile,
+          this.getTargetDocument
         );
       } catch (err) {
         vscode.window.showErrorMessage(err instanceof Error ? err.message : String(err));
@@ -149,9 +247,11 @@ export class ProblemPanel {
     const webview = this.panel.webview;
     const nonce = makeNonce();
     const { cssUri, jsUri } = katexUris(webview, this.extensionUri);
+    const targetDoc = this.getTargetDocument();
     const initialData = JSON.stringify({
       problem: this.problem,
       profile: this.profile,
+      targetFile: targetDoc ? path.basename(targetDoc.fileName) : null,
     }).replace(/</g, "\\u003c");
 
     webview.html = `<!DOCTYPE html>
@@ -196,9 +296,103 @@ export class ProblemPanel {
       margin: 0;
       background: transparent;
     }
-    .copy-btn {
-      padding: 2px 8px;
+    .examples-heading {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 10px;
+      margin-top: 20px;
+      padding-bottom: 4px;
+      border-bottom: 1px solid var(--subtle-border);
+    }
+    .examples-heading h2 {
+      margin: 0;
+      padding: 0;
+      border: none;
+    }
+    .run-btn {
+      padding: 2px 10px;
       font-size: 0.85em;
+    }
+    .run-result {
+      margin: -6px 0 14px;
+    }
+    .run-card {
+      background: var(--card-bg);
+      border: 1px solid var(--subtle-border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 0.92em;
+    }
+    .run-card.pass {
+      border-color: var(--vscode-testing-iconPassed, #73c991);
+    }
+    .run-card.fail,
+    .run-card.error {
+      border-color: var(--vscode-errorForeground, #f48771);
+    }
+    .run-card.tle {
+      border-color: var(--vscode-editorWarning-foreground, #cca700);
+    }
+    .run-summary {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+    .verdict-badge {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 999px;
+      font-size: 0.82em;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+    }
+    .verdict-badge.pass {
+      background: color-mix(in srgb, var(--vscode-testing-iconPassed, #73c991) 20%, transparent);
+      color: var(--vscode-testing-iconPassed, #73c991);
+    }
+    .verdict-badge.fail,
+    .verdict-badge.error {
+      background: color-mix(in srgb, var(--vscode-errorForeground, #f48771) 20%, transparent);
+      color: var(--vscode-errorForeground, #f48771);
+    }
+    .verdict-badge.tle {
+      background: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 20%, transparent);
+      color: var(--vscode-editorWarning-foreground, #cca700);
+    }
+    .diff-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 8px;
+      font-family: var(--vscode-editor-font-family, monospace);
+      font-size: 0.9em;
+    }
+    .diff-table th,
+    .diff-table td {
+      text-align: left;
+      padding: 3px 6px;
+      border-bottom: 1px solid var(--subtle-border);
+      vertical-align: top;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .diff-table th {
+      color: var(--muted);
+      font-family: var(--vscode-font-family);
+      font-weight: 500;
+    }
+    .diff-table tr.diff-mismatch td {
+      background: color-mix(in srgb, var(--vscode-errorForeground, #f48771) 12%, transparent);
+    }
+    .diff-line-num {
+      color: var(--muted);
+      width: 36px;
+    }
+    .stderr-block {
+      margin-top: 8px;
+      border-color: var(--vscode-errorForeground, #f48771);
+      color: var(--vscode-errorForeground, #f48771);
     }
     .tabs {
       display: flex;
@@ -306,6 +500,70 @@ export class ProblemPanel {
         .join("");
     }
 
+    function formatTargetFile(fileName) {
+      return fileName ? "File: " + fileName : "Open a .py file to run";
+    }
+
+    function renderRunResult(result, fileName) {
+      const verdictLabels = {
+        pass: "PASS",
+        fail: "FAIL",
+        tle: "TLE",
+        error: "ERROR",
+      };
+      const label = verdictLabels[result.verdict] || "ERROR";
+      const meta = [];
+      if (result.durationMs > 0 || result.verdict === "pass" || result.verdict === "fail") {
+        meta.push(result.durationMs + " ms");
+      }
+      if (fileName) {
+        meta.push(fileName);
+      }
+      if (result.truncated) {
+        meta.push("output truncated");
+      }
+
+      let bodyHtml = "";
+      if (result.errorMessage) {
+        bodyHtml += '<div style="margin-top:6px;">' + escapeHtml(result.errorMessage) + '</div>';
+      }
+
+      if (result.verdict === "fail" && Array.isArray(result.diff)) {
+        if (result.diff.length === 0) {
+          bodyHtml += '<div class="muted" style="margin-top:6px;">Program produced empty output.</div>';
+        } else {
+          const rows = result.diff
+            .map((row) =>
+              '<tr class="' + (row.match ? "" : "diff-mismatch") + '">' +
+                '<td class="diff-line-num">' + row.lineNumber + '</td>' +
+                '<td>' + (row.expected === null ? '<span class="muted">(none)</span>' : escapeHtml(row.expected)) + '</td>' +
+                '<td>' + (row.actual === null ? '<span class="muted">(none)</span>' : escapeHtml(row.actual)) + '</td>' +
+              '</tr>'
+            )
+            .join("");
+          bodyHtml +=
+            '<table class="diff-table">' +
+              '<thead><tr><th class="diff-line-num">#</th><th>Expected</th><th>Actual</th></tr></thead>' +
+              '<tbody>' + rows + '</tbody>' +
+            '</table>';
+        }
+      }
+
+      if (result.stderr) {
+        bodyHtml += '<pre class="stderr-block">' + escapeHtml(result.stderr) + '</pre>';
+      }
+
+      return (
+        '<div class="run-card ' + escapeHtml(result.verdict) + '">' +
+          '<div class="run-summary">' +
+            '<span class="verdict-badge ' + escapeHtml(result.verdict) + '">' + label + '</span>' +
+            (meta.length ? '<span class="muted">' + escapeHtml(meta.join(" · ")) + '</span>' : "") +
+          '</div>' +
+          bodyHtml +
+        '</div>'
+      );
+    }
+
     function buildPage() {
       const p = state.problem;
       const ratingText = p.rating !== null ? "Rating " + p.rating : "Unrated";
@@ -328,7 +586,7 @@ export class ProblemPanel {
             '<div class="example-box">' +
               '<div class="example-header">' +
                 '<span>Example ' + (idx + 1) + ' Input</span>' +
-                '<button class="secondary copy-btn" data-copy-idx="' + idx + '">Copy Input</button>' +
+                '<button class="run-btn" data-run-idx="' + idx + '">Run</button>' +
               '</div>' +
               '<pre>' + escapeHtml((ex.input || "").replace(/\\s+$/, "")) + '</pre>' +
             '</div>' +
@@ -336,9 +594,21 @@ export class ProblemPanel {
               '<div class="example-header"><span>Example ' + (idx + 1) + ' Output</span></div>' +
               '<pre>' + escapeHtml((ex.output || "").replace(/\\s+$/, "")) + '</pre>' +
             '</div>' +
-          '</div>'
+          '</div>' +
+          '<div class="run-result" data-result-idx="' + idx + '"></div>'
         )
         .join("");
+
+      const examplesSectionHtml = examplesHtml
+        ? '<div class="examples-heading">' +
+            '<h2>Examples</h2>' +
+            '<span id="target-file-label" class="muted">' + escapeHtml(formatTargetFile(state.targetFile)) + '</span>' +
+          '</div>' +
+          (p.interaction_format
+            ? '<p class="muted" style="margin-top:6px;">Interactive problem — static sample input/output checking may not apply.</p>'
+            : "") +
+          examplesHtml
+        : "";
 
       const profileBanner = state.profile
         ? '<p class="muted">Profile: ' + escapeHtml(state.profile.language) + ' · ' + escapeHtml(state.profile.level) +
@@ -361,7 +631,7 @@ export class ProblemPanel {
         sectionHtml("Input", p.input_format) +
         sectionHtml("Output", p.output_format) +
         sectionHtml("Interaction", p.interaction_format) +
-        (examplesHtml ? "<h2>Examples</h2>" + examplesHtml : "") +
+        examplesSectionHtml +
         sectionHtml("Note", p.note) +
         '<div class="tabs">' +
           '<button class="tab-btn active" data-tab="hint">Get Hint</button>' +
@@ -389,12 +659,17 @@ export class ProblemPanel {
           '<div id="similar-list"><p class="muted">Loading similar problems...</p></div>' +
         '</div>';
 
-      // Copy Input buttons
-      document.querySelectorAll("[data-copy-idx]").forEach((btn) => {
+      // Run Example buttons
+      document.querySelectorAll("[data-run-idx]").forEach((btn) => {
         btn.addEventListener("click", () => {
-          const idx = Number(btn.getAttribute("data-copy-idx"));
-          const text = (state.problem.examples[idx] && state.problem.examples[idx].input) || "";
-          vscode.postMessage({ type: "copyInput", text, index: idx });
+          const idx = Number(btn.getAttribute("data-run-idx"));
+          btn.disabled = true;
+          btn.innerHTML = '<span class="spinner"></span>Running...';
+          const resultEl = document.querySelector('[data-result-idx="' + idx + '"]');
+          if (resultEl) {
+            resultEl.innerHTML = "";
+          }
+          vscode.postMessage({ type: "runExample", index: idx });
         });
       });
 
@@ -447,11 +722,21 @@ export class ProblemPanel {
 
     window.addEventListener("message", (event) => {
       const msg = event.data;
-      if (msg.type === "copiedInput") {
-        const btn = document.querySelector('[data-copy-idx="' + msg.index + '"]');
+      if (msg.type === "runResult") {
+        const btn = document.querySelector('[data-run-idx="' + msg.index + '"]');
         if (btn) {
-          btn.textContent = "Copied!";
-          setTimeout(() => { btn.textContent = "Copy Input"; }, 1200);
+          btn.disabled = false;
+          btn.textContent = "Run";
+        }
+        const resultEl = document.querySelector('[data-result-idx="' + msg.index + '"]');
+        if (resultEl) {
+          resultEl.innerHTML = renderRunResult(msg.result, msg.fileName);
+        }
+      } else if (msg.type === "targetFileChanged") {
+        state.targetFile = msg.fileName;
+        const labelEl = document.getElementById("target-file-label");
+        if (labelEl) {
+          labelEl.textContent = formatTargetFile(state.targetFile);
         }
       } else if (msg.type === "profileUpdated") {
         state.profile = msg.profile;
